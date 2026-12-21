@@ -576,6 +576,8 @@ struct DmabufGlobalState {
 pub struct DmabufState {
     /// Globals managed by the dmabuf handler.
     globals: HashMap<usize, DmabufGlobalState>,
+    /// Highest version advertised by globals created with default feedback.
+    feedback_version: u32,
 }
 
 impl DmabufState {
@@ -584,7 +586,20 @@ impl DmabufState {
     pub fn new() -> DmabufState {
         DmabufState {
             globals: HashMap::new(),
+            feedback_version: 6,
         }
+    }
+
+    /// Sets the highest version advertised by globals created with default feedback afterwards.
+    ///
+    /// Defaults to `6`. Version `5` and lower send `main_device` and drop the sampling flag from tranches,
+    /// which some clients still need to act on surface feedback: Mesa ignores a
+    /// surface's preference tranches unless `main_device` was sent, so on version `6` its buffers never
+    /// pick up scan-out formats.
+    ///
+    /// The version is clamped to `4..=6`, the versions supporting feedback.
+    pub fn set_feedback_version(&mut self, version: u32) {
+        self.feedback_version = version.clamp(4, 6);
     }
 
     /// Creates a dmabuf global with the specified supported formats.
@@ -713,7 +728,7 @@ impl DmabufState {
             );
 
         let formats = Arc::new(formats);
-        let version = if default_feedback.is_some() { 6 } else { 3 };
+        let version = if default_feedback.is_some() { self.feedback_version } else { 3 };
 
         let known_default_feedbacks = Arc::new(Mutex::new(Vec::new()));
         let default_feedback = default_feedback.map(|f| Arc::new(Mutex::new(f.clone())));

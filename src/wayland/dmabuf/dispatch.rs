@@ -59,7 +59,7 @@ where
         &self,
         state: &mut D,
         _client: &Client,
-        _resource: &zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+        resource: &zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
         request: zwp_linux_dmabuf_v1::Request,
         _dh: &DisplayHandle,
         data_init: &mut DataInit<'_, D>,
@@ -76,7 +76,12 @@ where
                         formats: self.formats.clone(),
                         modifier: Mutex::new(None),
                         planes: Mutex::new(Vec::with_capacity(MAX_PLANES)),
-                        node: Mutex::new(None),
+                        // Before version 6 there is no sampling device: buffers are made for the main device.
+                        node: Mutex::new(
+                            (resource.version() <= 5)
+                                .then(|| self.default_feedback.as_ref().map(|f| f.lock().unwrap().0.main_device))
+                                .flatten(),
+                        ),
                     },
                 );
             }
