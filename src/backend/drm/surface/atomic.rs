@@ -9,7 +9,7 @@ use drm::control::{
 
 #[cfg(debug_assertions)]
 use std::collections::HashMap;
-use std::collections::HashSet;
+use std::collections::{HashMap as PropMap, HashSet};
 #[cfg(debug_assertions)]
 use std::fmt;
 use std::os::unix::io::AsRawFd;
@@ -36,7 +36,10 @@ use crate::{
 
 use tracing::{debug, info, info_span, instrument, trace, warn};
 
-use super::{PlaneConfig, PlaneState, VrrSupport};
+use super::{PlaneConfig, PlaneState, PropertyOwner, VrrSupport};
+
+/// Properties of the crtc and its connectors set through [`AtomicDrmSurface::set_property`].
+pub type Properties = PropMap<(PropertyOwner, &'static str), property::RawValue>;
 
 #[derive(Debug, Clone)]
 pub struct State {
@@ -45,6 +48,7 @@ pub struct State {
     pub blob: property::Value<'static>,
     pub vrr: bool,
     pub connectors: HashSet<connector::Handle>,
+    pub properties: Properties,
 }
 
 impl PartialEq for State {
@@ -54,6 +58,7 @@ impl PartialEq for State {
             && self.mode == other.mode
             && self.vrr == other.vrr
             && self.connectors == other.connectors
+            && self.properties == other.properties
     }
 }
 
@@ -151,6 +156,8 @@ impl State {
             // If we don't know the VRR state, the driver doesn't support the property
             vrr: vrr.unwrap_or(false),
             connectors: current_connectors,
+            // Nothing is known to be set: whatever the compositor sets is committed once.
+            properties: Properties::new(),
         })
     }
 
@@ -160,6 +167,7 @@ impl State {
         self.connectors.clear();
         self.active = false;
         self.vrr = false;
+        self.properties.clear();
     }
 }
 
@@ -210,6 +218,7 @@ impl AtomicDrmSurface {
             blob,
             vrr: false,
             connectors: connectors.iter().copied().collect(),
+            properties: Properties::new(),
         };
 
         drop(_guard);
@@ -370,6 +379,7 @@ impl AtomicDrmSurface {
                 &connectors,
                 [],
                 [&plane_state],
+                Some(&pending.properties),
             )?;
             self.fd
                 .atomic_commit(
@@ -429,6 +439,7 @@ impl AtomicDrmSurface {
             &connectors,
             [&conn],
             [&plane_state],
+            Some(&pending.properties),
         )?;
         self.fd
             .atomic_commit(
@@ -486,6 +497,7 @@ impl AtomicDrmSurface {
             &conns,
             removed,
             [&plane_state],
+            Some(&pending.properties),
         )?;
 
         self.fd
@@ -540,6 +552,7 @@ impl AtomicDrmSurface {
             pending.connectors.iter(),
             [],
             [&plane_state],
+            Some(&pending.properties),
         )?;
         if let Err(err) = self
             .fd
@@ -663,6 +676,7 @@ impl AtomicDrmSurface {
             &pending.connectors,
             &[],
             [&plane_config],
+            Some(&pending.properties),
         )?;
 
         if *current == *pending {
@@ -687,6 +701,94 @@ impl AtomicDrmSurface {
             .map_err(|_| Error::TestFailed(self.crtc))?;
 
         pending.vrr = value;
+        Ok(())
+    }
+
+    pub fn has_property(&self, owner: PropertyOwner, name: &'static str) -> bool {
+        let prop_mapping = self.prop_mapping.read().unwrap();
+        match owner {
+            PropertyOwner::Crtc => prop_mapping.crtc_prop_handle(self.crtc, name).is_ok(),
+            PropertyOwner::Connector(conn) => prop_mapping.conn_prop_handle(conn, name).is_ok(),
+        }
+    }
+
+    pub fn property(&self, owner: PropertyOwner, name: &'static str) -> Option<property::RawValue> {
+        self.pending
+            .read()
+            .unwrap()
+            .properties
+            .get(&(owner, name))
+            .copied()
+    }
+
+    pub fn set_property(
+        &self,
+        owner: PropertyOwner,
+        name: &'static str,
+        value: Option<property::RawValue>,
+    ) -> Result<(), Error> {
+        let mut pending = self.pending.write().unwrap();
+        if pending.properties.get(&(owner, name)).copied() == value {
+            return Ok(());
+        }
+        if let PropertyOwner::Connector(conn) = owner {
+            if !pending.connectors.contains(&conn) {
+                return Err(Error::UnknownConnector(conn));
+            }
+        }
+        if !self.has_property(owner, name) {
+            return Err(Error::UnknownProperty {
+                handle: match owner {
+                    PropertyOwner::Crtc => self.crtc.into(),
+                    PropertyOwner::Connector(conn) => conn.into(),
+                },
+                name,
+            });
+        }
+
+        let mut properties = pending.properties.clone();
+        match value {
+            Some(value) => properties.insert((owner, name), value),
+            None => properties.remove(&(owner, name)),
+        };
+
+        // Removing a property leaves it as it is, so there is nothing to test.
+        if value.is_some() {
+            let test_buffer = self.create_test_buffer(pending.mode.size(), self.plane)?;
+            let plane_config = PlaneState {
+                handle: self.plane,
+                config: Some(PlaneConfig {
+                    src: Rectangle::from_size(pending.mode.size().into()).to_f64(),
+                    dst: Rectangle::from_size(
+                        (pending.mode.size().0 as i32, pending.mode.size().1 as i32).into(),
+                    ),
+                    transform: Transform::Normal,
+                    alpha: 1.0,
+                    damage_clips: None,
+                    fb: test_buffer.fb,
+                    fence: None,
+                }),
+            };
+            let prop_mapping = self.prop_mapping.read().unwrap();
+            let req = AtomicRequest::build_request(
+                &prop_mapping,
+                self.crtc,
+                Some(pending.blob),
+                pending.vrr,
+                &pending.connectors,
+                &[],
+                [&plane_config],
+                Some(&properties),
+            )?;
+            self.fd
+                .atomic_commit(
+                    AtomicCommitFlags::ALLOW_MODESET | AtomicCommitFlags::TEST_ONLY,
+                    req.build()?,
+                )
+                .map_err(|_| Error::TestFailed(self.crtc))?;
+        }
+
+        pending.properties = properties;
         Ok(())
     }
 
@@ -733,6 +835,7 @@ impl AtomicDrmSurface {
             &pending_conns,
             removed,
             &*planes,
+            Some(&pending.properties),
         )?;
 
         let flags = if allow_modeset {
@@ -818,6 +921,7 @@ impl AtomicDrmSurface {
                 &pending_conns,
                 removed,
                 &*planes,
+                Some(&pending.properties),
             )?;
 
             if let Err(err) = self.fd.atomic_commit(
@@ -907,6 +1011,7 @@ impl AtomicDrmSurface {
             [],
             [],
             &*planes,
+            None,
         )?;
 
         // .. and without `AtomicCommitFlags::AllowModeset`.
@@ -1196,6 +1301,27 @@ impl<'a> AtomicRequest<'a> {
         Ok(())
     }
 
+    fn set_property(
+        &mut self,
+        crtc: crtc::Handle,
+        owner: PropertyOwner,
+        name: &'static str,
+        value: property::RawValue,
+    ) -> Result<(), Error> {
+        let value = property::Value::Unknown(value);
+        match owner {
+            PropertyOwner::Crtc => {
+                self.mapping.crtc_prop_handle(crtc, name)?;
+                self.crtc_props.entry(crtc).or_default().insert(name, value);
+            }
+            PropertyOwner::Connector(conn) => {
+                self.mapping.conn_prop_handle(conn, name)?;
+                self.connector_props.entry(conn).or_default().insert(name, value);
+            }
+        }
+        Ok(())
+    }
+
     fn reset_crtc(&mut self, crtc: crtc::Handle) -> Result<(), Error> {
         let crtc_props = self.crtc_props.entry(crtc).or_default();
 
@@ -1401,6 +1527,27 @@ impl<'a> AtomicRequest<'a> {
             });
         }
 
+        Ok(())
+    }
+
+    fn set_property(
+        &mut self,
+        crtc: crtc::Handle,
+        owner: PropertyOwner,
+        name: &'static str,
+        value: property::RawValue,
+    ) -> Result<(), Error> {
+        let value = property::Value::Unknown(value);
+        match owner {
+            PropertyOwner::Crtc => {
+                let prop = self.mapping.crtc_prop_handle(crtc, name)?;
+                self.request.add_property(crtc, prop, value);
+            }
+            PropertyOwner::Connector(conn) => {
+                let prop = self.mapping.conn_prop_handle(conn, name)?;
+                self.request.add_property(conn, prop, value);
+            }
+        }
         Ok(())
     }
 
@@ -1635,6 +1782,7 @@ impl<'a> AtomicRequest<'a> {
         connectors: impl IntoIterator<Item = &'a connector::Handle>,
         removed_connectors: impl IntoIterator<Item = &'a connector::Handle>,
         planes: impl IntoIterator<Item = &'a PlaneState<'a>>,
+        properties: Option<&Properties>,
     ) -> Result<AtomicRequest<'a>, Error> {
         let mut req = AtomicRequest::new(mapping);
 
@@ -1642,8 +1790,9 @@ impl<'a> AtomicRequest<'a> {
         // for different drm objects (crtc, plane, connector, ...).
 
         // for every connector that is new, we need to set our crtc_id
-        for conn in connectors {
-            req.set_connector(*conn, crtc)?;
+        let connectors = connectors.into_iter().collect::<Vec<_>>();
+        for conn in &connectors {
+            req.set_connector(**conn, crtc)?;
         }
 
         // for every connector that got removed, we need to set no crtc_id.
@@ -1659,6 +1808,16 @@ impl<'a> AtomicRequest<'a> {
 
         for plane_state in planes.into_iter() {
             req.set_plane(crtc, plane_state)?;
+        }
+
+        // properties the compositor set on the crtc and on the connectors still in use
+        for ((owner, name), value) in properties.into_iter().flatten() {
+            if let PropertyOwner::Connector(conn) = owner {
+                if !connectors.contains(&conn) {
+                    continue;
+                }
+            }
+            req.set_property(crtc, *owner, *name, *value)?;
         }
 
         Ok(req)

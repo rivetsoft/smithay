@@ -79,7 +79,11 @@ where
                         // Before version 6 there is no sampling device: buffers are made for the main device.
                         node: Mutex::new(
                             (resource.version() <= 5)
-                                .then(|| self.default_feedback.as_ref().map(|f| f.lock().unwrap().0.main_device))
+                                .then(|| {
+                                    self.default_feedback
+                                        .as_ref()
+                                        .map(|f| f.lock().unwrap().0.main_device)
+                                })
                                 .flatten(),
                         ),
                     },

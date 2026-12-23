@@ -728,7 +728,11 @@ impl DmabufState {
             );
 
         let formats = Arc::new(formats);
-        let version = if default_feedback.is_some() { self.feedback_version } else { 3 };
+        let version = if default_feedback.is_some() {
+            self.feedback_version
+        } else {
+            3
+        };
 
         let known_default_feedbacks = Arc::new(Mutex::new(Vec::new()));
         let default_feedback = default_feedback.map(|f| Arc::new(Mutex::new(f.clone())));

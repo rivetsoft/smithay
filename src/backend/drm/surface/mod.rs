@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use drm::Device as BasicDevice;
-use drm::control::{Device as ControlDevice, Mode, PageFlipFlags, connector, crtc, framebuffer, plane};
+use drm::control::{
+    Device as ControlDevice, Mode, PageFlipFlags, connector, crtc, framebuffer, plane, property,
+};
 
 use libc::dev_t;
 
@@ -20,6 +22,15 @@ use crate::utils::DevPath;
 use crate::utils::{Buffer, Physical, Point, Rectangle, Transform};
 use atomic::AtomicDrmSurface;
 use legacy::LegacyDrmSurface;
+
+/// The DRM object a property set with [`DrmSurface::set_property`] belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PropertyOwner {
+    /// The surface's crtc
+    Crtc,
+    /// One of the surface's connectors
+    Connector(connector::Handle),
+}
 
 /// An open crtc + plane combination that can be used for scan-out
 #[derive(Debug)]
@@ -314,6 +325,56 @@ impl DrmSurface {
         match &*self.internal {
             DrmSurfaceInternal::Atomic(surf) => surf.vrr_supported(conn),
             DrmSurfaceInternal::Legacy(_) => Ok(VrrSupport::NotSupported),
+        }
+    }
+
+    /// Returns whether the crtc (or the given connector) has a property of this name.
+    ///
+    /// Note: This will always return `false` if the underlying implementation is using the
+    /// legacy DRM api.
+    pub fn has_property(&self, owner: PropertyOwner, name: &'static str) -> bool {
+        match &*self.internal {
+            DrmSurfaceInternal::Atomic(surf) => surf.has_property(owner, name),
+            DrmSurfaceInternal::Legacy(_) => false,
+        }
+    }
+
+    /// Returns the value a property was set to with [`DrmSurface::set_property`], if any.
+    pub fn property(&self, owner: PropertyOwner, name: &'static str) -> Option<property::RawValue> {
+        match &*self.internal {
+            DrmSurfaceInternal::Atomic(surf) => surf.property(owner, name),
+            DrmSurfaceInternal::Legacy(_) => None,
+        }
+    }
+
+    /// Sets a property of the crtc or of one of its connectors, to be applied with the next commit,
+    /// such as `GAMMA_LUT`, `CTM`, `Colorspace`, `HDR_OUTPUT_METADATA` or `max bpc`.
+    ///
+    /// The new state is tested first, and refused with [`Error::TestFailed`] if the driver
+    /// would not accept it. Changing a property makes the next frame a full commit (see
+    /// [`DrmSurface::commit_pending`]), which may modeset, so it is never part of an async page flip.
+    /// `None` stops setting the property: it keeps whatever value it has.
+    ///
+    /// Properties are kept across [`DrmSurface::reset_state`] and set again with the next commit.
+    /// A blob passed as a value has to stay alive until that commit.
+    ///
+    /// Note: The legacy DRM api has no generic properties, so this always fails with
+    /// [`Error::UnknownProperty`] there.
+    pub fn set_property(
+        &self,
+        owner: PropertyOwner,
+        name: &'static str,
+        value: Option<property::RawValue>,
+    ) -> Result<(), Error> {
+        match &*self.internal {
+            DrmSurfaceInternal::Atomic(surf) => surf.set_property(owner, name, value),
+            DrmSurfaceInternal::Legacy(_) => Err(Error::UnknownProperty {
+                handle: match owner {
+                    PropertyOwner::Crtc => self.crtc.into(),
+                    PropertyOwner::Connector(conn) => conn.into(),
+                },
+                name,
+            }),
         }
     }
 
