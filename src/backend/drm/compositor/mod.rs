@@ -681,7 +681,10 @@ impl<B: Buffer, F: Framebuffer> FrameState<B, F> {
         let backup = current_config.clone();
         *current_config = state;
 
-        let res = surface.test_state(self.build_planes(surface, supports_fencing, true), allow_modeset);
+        let res = surface.test_state(
+            self.build_planes(surface, supports_fencing, true, false),
+            allow_modeset,
+        );
 
         if res.is_err() {
             // test failed, restore previous state
@@ -721,7 +724,7 @@ impl<B: Buffer, F: Framebuffer> FrameState<B, F> {
         }
 
         let res = surface.test_state(
-            self.build_planes(surface, supports_fencing, allow_partial_update),
+            self.build_planes(surface, supports_fencing, allow_partial_update, false),
             allow_modeset,
         );
 
@@ -744,7 +747,7 @@ impl<B: Buffer, F: Framebuffer> FrameState<B, F> {
     ) -> Result<(), crate::backend::drm::error::Error> {
         debug_assert!(!self.planes.iter().any(|(_, state)| state.needs_test));
         surface.commit(
-            self.build_planes(surface, supports_fencing, allow_partial_update),
+            self.build_planes(surface, supports_fencing, allow_partial_update, false),
             flip_flags,
         )
     }
@@ -758,8 +761,11 @@ impl<B: Buffer, F: Framebuffer> FrameState<B, F> {
         flip_flags: PageFlipFlags,
     ) -> Result<(), crate::backend::drm::error::Error> {
         debug_assert!(!self.planes.iter().any(|(_, state)| state.needs_test));
+        // An async flip may only touch the primary plane: drivers such as i915 refuse one that
+        // names any other plane, even unchanged, so leave out the planes that didn't change.
+        let only_changed = flip_flags.contains(PageFlipFlags::ASYNC);
         surface.page_flip(
-            self.build_planes(surface, supports_fencing, allow_partial_update),
+            self.build_planes(surface, supports_fencing, allow_partial_update, only_changed),
             flip_flags,
         )
     }
@@ -770,6 +776,7 @@ impl<B: Buffer, F: Framebuffer> FrameState<B, F> {
         surface: &'a DrmSurface,
         supports_fencing: bool,
         allow_partial_update: bool,
+        only_changed: bool,
     ) -> impl IntoIterator<Item = super::PlaneState<'a>> {
         for (_, state) in self.planes.iter_mut().filter(|(_, state)| !state.skip) {
             if let Some(config) = state.config.as_mut() {
@@ -791,7 +798,9 @@ impl<B: Buffer, F: Framebuffer> FrameState<B, F> {
                 // planes we can claim. This makes sure we also reset planes we never
                 // actually used. We can skip getting a claim here if we have a
                 // config as this means we already claimed the plane for us.
-                if allow_partial_update {
+                if only_changed {
+                    !state.skip
+                } else if allow_partial_update {
                     // A partial update would technically only have to include planes that
                     // actually changed. This includes planes we previously used and have to
                     // reset and planes we use and want to update.
@@ -2530,7 +2539,12 @@ where
 
         let flip = prepared_frame
             .frame
-            .commit(&self.surface, self.supports_fencing, false, PageFlipFlags::empty())
+            .commit(
+                &self.surface,
+                self.supports_fencing,
+                false,
+                PageFlipFlags::empty(),
+            )
             .map(|_| PresentationMode::VSync);
 
         let res = self.handle_flip(&prepared_frame, flip);
@@ -2570,7 +2584,12 @@ where
         let flip = if self.surface.commit_pending() {
             prepared_frame
                 .frame
-                .commit(&self.surface, self.supports_fencing, allow_partial_update, PageFlipFlags::EVENT)
+                .commit(
+                    &self.surface,
+                    self.supports_fencing,
+                    allow_partial_update,
+                    PageFlipFlags::EVENT,
+                )
                 .map(|_| PresentationMode::VSync)
         } else {
             let previous_state = self
@@ -2997,15 +3016,9 @@ where
             };
         }
 
-        // FIXME: For now we just skip all overlay planes if the requested
-        // mode is not sync. With support for IN_FORMATS_ASYNC we might be
-        // able to lift this restriction again. With IN_FORMATS_ASYNC we should
-        // be able to check if the element requested async using Element::presentation_mode
-        // and check the plane IN_FORMATS_ASYNC against the element buffer format.
-        if presentation_mode != PresentationMode::VSync {
-            return Err(None);
-        }
-
+        // The cursor plane is fine for an async frame: as long as the cursor doesn't change,
+        // its plane is left out of the commit and only the primary plane flips. A frame that
+        // moves the cursor falls back to a vsync'd flip (see `only_primary_changed`).
         if let Some(plane) = self.try_assign_cursor_plane(
             renderer,
             element,
@@ -3019,6 +3032,15 @@ where
         ) {
             trace!("assigned element {:?} to cursor {:?}", element.id(), plane.handle);
             return Ok(plane);
+        }
+
+        // FIXME: For now we just skip all overlay planes if the requested
+        // mode is not sync. With support for IN_FORMATS_ASYNC we might be
+        // able to lift this restriction again. With IN_FORMATS_ASYNC we should
+        // be able to check if the element requested async using Element::presentation_mode
+        // and check the plane IN_FORMATS_ASYNC against the element buffer format.
+        if presentation_mode != PresentationMode::VSync {
+            return Err(rendering_reason);
         }
 
         match self.try_assign_overlay_plane(
