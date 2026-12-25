@@ -12,6 +12,15 @@ use super::{PositionerState, XdgShellHandler};
  * xdg_positioner
  */
 
+/// The furthest a positioner's offset or anchor rectangle may reach, and the largest size it may
+/// ask for. A client may send any 32-bit value; kept within this, the sums a popup's geometry
+/// is made from can't overflow.
+const POSITIONER_LIMIT: i32 = 1 << 20;
+
+fn within_limit(value: i32) -> i32 {
+    value.clamp(-POSITIONER_LIMIT, POSITIONER_LIMIT)
+}
+
 /// User data for Xdg Positioner
 #[derive(Default, Debug)]
 pub struct XdgPositionerUserData {
@@ -41,7 +50,7 @@ where
                         "Invalid size for positioner.",
                     );
                 } else {
-                    state.rect_size = (width, height).into();
+                    state.rect_size = (within_limit(width), within_limit(height)).into();
                 }
             }
             xdg_positioner::Request::SetAnchorRect { x, y, width, height } => {
@@ -51,7 +60,10 @@ where
                         "Invalid size for positioner's anchor rectangle.",
                     );
                 } else {
-                    state.anchor_rect = Rectangle::new((x, y).into(), (width, height).into());
+                    state.anchor_rect = Rectangle::new(
+                        (within_limit(x), within_limit(y)).into(),
+                        (within_limit(width), within_limit(height)).into(),
+                    );
                 }
             }
             xdg_positioner::Request::SetAnchor { anchor } => {
@@ -72,7 +84,7 @@ where
                 }
             }
             xdg_positioner::Request::SetOffset { x, y } => {
-                state.offset = (x, y).into();
+                state.offset = (within_limit(x), within_limit(y)).into();
             }
             xdg_positioner::Request::SetReactive => {
                 state.reactive = true;
@@ -87,8 +99,8 @@ where
                         "Invalid size for positioner's parent size.",
                     );
                 } else {
-                    state.parent_size =
-                        (parent_width > 0 && parent_height > 0).then(|| (parent_width, parent_height).into());
+                    state.parent_size = (parent_width > 0 && parent_height > 0)
+                        .then(|| (within_limit(parent_width), within_limit(parent_height)).into());
                 }
             }
             xdg_positioner::Request::SetParentConfigure { serial } => {
