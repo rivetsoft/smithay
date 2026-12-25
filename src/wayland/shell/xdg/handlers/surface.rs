@@ -171,6 +171,29 @@ where
                 let surface = &self.wl_surface;
                 let shell = &self.wm_base;
 
+                // A popup can't be its own parent, or the parent of one of its ancestors:
+                // everything that walks up from a popup to its toplevel would never arrive.
+                let mut ancestor = parent_surface.clone();
+                while let Some(above) = ancestor {
+                    if above == *surface {
+                        shell.post_error(
+                            xdg_wm_base::Error::InvalidPopupParent,
+                            "A popup can't be its own ancestor.",
+                        );
+                        return;
+                    }
+                    ancestor = if compositor::get_role(&above) == Some(XDG_POPUP_ROLE) {
+                        compositor::with_states(&above, |states| {
+                            states
+                                .data_map
+                                .get::<XdgPopupSurfaceData>()
+                                .and_then(|data| data.lock().unwrap().parent.clone())
+                        })
+                    } else {
+                        None
+                    };
+                }
+
                 let attributes = XdgPopupSurfaceRoleAttributes {
                     parent: parent_surface,
                     server_pending: Some(PopupState {
