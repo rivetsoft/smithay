@@ -1196,7 +1196,7 @@ where
         &self,
         _state: &mut D,
         _client: &Client,
-        _resource: &ExtImageCopyCaptureCursorSessionV1,
+        resource: &ExtImageCopyCaptureCursorSessionV1,
         request: ext_image_copy_capture_cursor_session_v1::Request,
         _dh: &DisplayHandle,
         data_init: &mut DataInit<'_, D>,
@@ -1206,7 +1206,12 @@ where
                 let mut inner = self.inner.lock().unwrap();
 
                 if inner.session_obj.is_some() {
-                    // Protocol error: only one session allowed
+                    // Only one session is allowed. Returning without the error would leave the
+                    // new object without data, which the backend panics on.
+                    resource.post_error(
+                        ext_image_copy_capture_cursor_session_v1::Error::DuplicateSession,
+                        "get_capture_session sent twice",
+                    );
                     return;
                 }
 
