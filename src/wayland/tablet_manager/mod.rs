@@ -97,10 +97,15 @@ use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, 
 const MANAGER_VERSION: u32 = 1;
 
 pub(crate) mod tablet;
+mod tablet_pad;
 mod tablet_seat;
 pub(crate) mod tablet_tool;
 
 pub use tablet::TabletUserData;
+pub use tablet_pad::{
+    PadAxisSource, TabletPadDescriptor, TabletPadGroupDescriptor, TabletPadHandle, TabletPadPartUserData,
+    TabletPadUserData,
+};
 pub use tablet_seat::TabletSeatUserData;
 pub use tablet_tool::TabletToolUserData;
 
@@ -155,6 +160,22 @@ where
     D: Dispatch<ZwpTabletSeatV2, TabletSeatUserData<D>>,
     D: Dispatch<ZwpTabletV2, TabletUserData>,
     D: Dispatch<ZwpTabletToolV2, TabletToolUserData<D>>,
+    D: Dispatch<
+            wayland_protocols::wp::tablet::zv2::server::zwp_tablet_pad_v2::ZwpTabletPadV2,
+            TabletPadUserData,
+        >,
+    D: Dispatch<
+            wayland_protocols::wp::tablet::zv2::server::zwp_tablet_pad_group_v2::ZwpTabletPadGroupV2,
+            TabletPadPartUserData,
+        >,
+    D: Dispatch<
+            wayland_protocols::wp::tablet::zv2::server::zwp_tablet_pad_ring_v2::ZwpTabletPadRingV2,
+            TabletPadPartUserData,
+        >,
+    D: Dispatch<
+            wayland_protocols::wp::tablet::zv2::server::zwp_tablet_pad_strip_v2::ZwpTabletPadStripV2,
+            TabletPadPartUserData,
+        >,
     D: SeatHandler + TabletSeatHandler + 'static,
     D: CompositorHandler,
     <D as TabletSeatHandler>::ToolFocus: WaylandFocus,
