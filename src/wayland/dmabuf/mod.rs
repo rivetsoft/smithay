@@ -1101,7 +1101,9 @@ impl DmabufParamsData {
         if !self.formats.contains_key(&format) {
             params.post_error(
                 zwp_linux_buffer_params_v1::Error::InvalidFormat,
-                format!("Format {format:?}/{:x} is not supported.", format as u32),
+                // Not the format's Debug form: it panics for DRM_FORMAT_BIG_ENDIAN, which is in
+                // the enum but isn't four characters.
+                format!("Format {:x} is not supported.", format as u32),
             );
             return None;
         }
