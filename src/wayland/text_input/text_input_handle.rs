@@ -288,8 +288,9 @@ where
                 pending_state.content_type = Some((hint, purpose));
             }
             zwp_text_input_v3::Request::SetCursorRectangle { x, y, width, height } => {
-                pending_state.cursor_rectangle =
-                    (width > 0 && height > 0).then(|| Rectangle::new((x, y).into(), (width, height).into()));
+                // A caret is a rectangle with no width (GTK, winit): keep it, a pixel wide.
+                pending_state.cursor_rectangle = (width >= 0 && height >= 0)
+                    .then(|| Rectangle::new((x, y).into(), (width.max(1), height.max(1)).into()));
             }
             zwp_text_input_v3::Request::Commit => {
                 let mut new_state = mem::take(pending_state);
