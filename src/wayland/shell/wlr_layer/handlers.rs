@@ -171,6 +171,15 @@ impl IsAlive for ZwlrLayerSurfaceV1 {
     }
 }
 
+/// The largest size, margin or exclusive zone a layer surface may ask for. A client may send
+/// any 32-bit value; kept within this, arranging the layers can't overflow, and a size above
+/// `i32::MAX` can't turn negative.
+const LAYER_LIMIT: i32 = 1 << 20;
+
+fn within_limit(value: u32) -> i32 {
+    value.min(LAYER_LIMIT as u32) as i32
+}
+
 impl<D> Dispatch2<ZwlrLayerSurfaceV1, D> for WlrLayerSurfaceUserData
 where
     D: WlrLayerShellHandler,
@@ -187,7 +196,7 @@ where
         match request {
             zwlr_layer_surface_v1::Request::SetSize { width, height } => {
                 let _ = with_surface_pending_state(layer_surface, |data| {
-                    data.size = (width as i32, height as i32).into();
+                    data.size = (within_limit(width), within_limit(height)).into();
                 });
             }
             zwlr_layer_surface_v1::Request::SetAnchor { anchor } => {
@@ -204,7 +213,7 @@ where
             }
             zwlr_layer_surface_v1::Request::SetExclusiveZone { zone } => {
                 let _ = with_surface_pending_state(layer_surface, |data| {
-                    data.exclusive_zone = zone.into();
+                    data.exclusive_zone = zone.clamp(-LAYER_LIMIT, LAYER_LIMIT).into();
                 });
             }
             zwlr_layer_surface_v1::Request::SetMargin {
@@ -215,10 +224,10 @@ where
             } => {
                 let _ = with_surface_pending_state(layer_surface, |data| {
                     data.margin = Margins {
-                        top,
-                        right,
-                        bottom,
-                        left,
+                        top: top.clamp(-LAYER_LIMIT, LAYER_LIMIT),
+                        right: right.clamp(-LAYER_LIMIT, LAYER_LIMIT),
+                        bottom: bottom.clamp(-LAYER_LIMIT, LAYER_LIMIT),
+                        left: left.clamp(-LAYER_LIMIT, LAYER_LIMIT),
                     };
                 });
             }
