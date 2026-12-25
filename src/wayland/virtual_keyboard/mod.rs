@@ -383,29 +383,38 @@ where
     }
 }
 
+/// The largest keymap a virtual keyboard may send. Real ones are tens of kilobytes.
+const MAX_KEYMAP_SIZE: usize = 8 << 20;
+
 /// Compile a client-supplied `xkb_v1` keymap, returning it if valid.
 fn compile_keymap(fd: OwnedFd, size: usize) -> Option<xkb::Keymap> {
-    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-    // SAFETY: we can map the keymap into the memory.
-    let keymap = match unsafe {
-        xkb::Keymap::new_from_fd(
-            &context,
-            fd,
-            size,
-            xkb::KEYMAP_FORMAT_TEXT_V1,
-            xkb::KEYMAP_COMPILE_NO_FLAGS,
-        )
-    } {
-        Ok(Some(keymap)) => keymap,
-        Ok(None) => {
-            warn!("Failed to compile virtual keyboard keymap");
-            return None;
-        }
-        Err(err) => {
-            warn!("Failed to map virtual keyboard keymap: {err:?}");
-            return None;
-        }
+    // The keymap is read, not mapped: the client still holds the file, and a mapping of a file
+    // it cuts short (or that was never as long as it said) faults when the keymap is parsed.
+    if size == 0 || size > MAX_KEYMAP_SIZE {
+        warn!("Refusing a virtual keyboard keymap of {size} bytes");
+        return None;
+    }
+    let mut text = vec![0u8; size];
+    if let Err(err) = std::os::unix::fs::FileExt::read_exact_at(&std::fs::File::from(fd), &mut text, 0) {
+        warn!("Failed to read virtual keyboard keymap: {err:?}");
+        return None;
+    }
+    // The size counts the string's terminating NUL.
+    let end = text.iter().position(|b| *b == 0).unwrap_or(text.len());
+    text.truncate(end);
+    let Ok(text) = String::from_utf8(text) else {
+        warn!("Virtual keyboard keymap isn't text");
+        return None;
     };
-
-    Some(keymap)
+    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    let keymap = xkb::Keymap::new_from_string(
+        &context,
+        text,
+        xkb::KEYMAP_FORMAT_TEXT_V1,
+        xkb::KEYMAP_COMPILE_NO_FLAGS,
+    );
+    if keymap.is_none() {
+        warn!("Failed to compile virtual keyboard keymap");
+    }
+    keymap
 }
