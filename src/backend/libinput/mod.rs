@@ -609,7 +609,8 @@ impl InputBackend for LibinputInputBackend {
 
     type SwitchToggleEvent = event::switch::SwitchToggleEvent;
 
-    type SpecialEvent = backend::UnusedEvent;
+    /// A tablet pad's buttons, rings and strips, which the generic events don't cover.
+    type SpecialEvent = event::TabletPadEvent;
 }
 
 impl From<event::keyboard::KeyState> for backend::KeyState {
@@ -876,6 +877,9 @@ impl EventSource for LibinputInputBackend {
                             trace!("Unknown libinput switch event");
                         }
                     },
+                    libinput::Event::TabletPad(event) => {
+                        callback(InputEvent::Special(event), &mut ());
+                    }
                     _ => {} //FIXME: What to do with the rest.
                 }
             }

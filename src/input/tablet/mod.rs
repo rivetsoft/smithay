@@ -418,6 +418,11 @@ pub(crate) struct Inner<D: TabletSeatHandler> {
     #[cfg(feature = "wayland_frontend")]
     pub(crate) instances:
         Vec<WlWeak<wayland_protocols::wp::tablet::zv2::server::zwp_tablet_seat_v2::ZwpTabletSeatV2>>,
+    #[cfg(feature = "wayland_frontend")]
+    pub(crate) pads: HashMap<
+        crate::wayland::tablet_manager::TabletPadDescriptor,
+        crate::wayland::tablet_manager::TabletPadHandle,
+    >,
 }
 
 #[cfg(not(feature = "wayland_frontend"))]
@@ -437,6 +442,7 @@ impl<D: TabletSeatHandler> fmt::Debug for Inner<D> {
             .field("tablets", &self.tablets)
             .field("tools", &self.tools)
             .field("instances", &self.instances)
+            .field("pads", &self.pads)
             .finish()
     }
 }
@@ -448,6 +454,8 @@ impl<D: TabletSeatHandler> Default for Inner<D> {
             tools: HashMap::default(),
             #[cfg(feature = "wayland_frontend")]
             instances: Vec::default(),
+            #[cfg(feature = "wayland_frontend")]
+            pads: HashMap::default(),
         }
     }
 }
